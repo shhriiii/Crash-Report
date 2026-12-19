@@ -1,0 +1,18 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*\$py.class
+.pytest_cache/
+
+# Local SQLite state generated during runs
+.crashcat_state.db
+.crashcat_state.db-journal
+.crashcat_state.db-wal
+.crashcat_state.db-shm
+
+# macOS / Editor metadata
+.DS_Store
+.vscode/
+
+# Sample datasets (kept out of git; reviewer supplies their own or downloads sample-data.zip)
+data/
