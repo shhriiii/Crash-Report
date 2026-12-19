@@ -82,6 +82,19 @@ java.util.zip.ZipException: invalid entry compressed size
 \t\t... 10 more
 """
 
+SAMPLE_BOM_AND_EXTRA_META = (
+    "\ufeff=== report r_extra_01 ===\n"
+    "time: 2026-11-02T09:23:00Z\n"
+    "release: 2.0.0\n"
+    "locale: en_IN\n"
+    "os_version: 14\n"
+    "user: u_555\n"
+    "device: Pixel 8 (Android 14)\n"
+    "crashed: yes\n\n"
+    "java.lang.NullPointerException\n"
+    "\tat com.otherapp.checkout.CartManager.applyCoupon(CartManager.kt:42)\n"
+)
+
 
 class TestParser(unittest.TestCase):
     def test_parses_single_valid_report(self) -> None:
@@ -128,6 +141,16 @@ class TestParser(unittest.TestCase):
         self.assertEqual(len(r.suppressed), 1)
         self.assertEqual(r.suppressed[0].exception_type, "java.io.IOException")
         self.assertIsNone(r.suppressed[0].frames[0].line_number)
+
+    def test_handles_utf8_bom_and_extra_metadata_fields(self) -> None:
+        result = parse_text(SAMPLE_BOM_AND_EXTRA_META)
+        self.assertEqual(result.invalid_count, 0)
+        self.assertEqual(len(result.valid_reports), 1)
+        r = result.valid_reports[0]
+        self.assertEqual(r.report_id, "r_extra_01")
+        self.assertEqual(r.release, "2.0.0")
+        self.assertEqual(r.user_id, "u_555")
+        self.assertTrue(r.crashed)
 
     def test_parses_real_dataset_if_present(self) -> None:
         data_dir = Path(__file__).resolve().parent.parent / "data"

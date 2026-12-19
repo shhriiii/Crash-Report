@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 
 from crashcat.grouper import CrashGrouper
+from crashcat.normalizer import normalize_report
 from crashcat.parser import parse_file, parse_text
 
 
@@ -160,6 +161,53 @@ class TestCrashGrouper(unittest.TestCase):
         id2, _, _ = grouper.assign_issue(reports[1])
         self.assertEqual(id1, id2)
 
+    def test_merges_package_move_across_releases(self) -> None:
+        r1 = _make_report_text(
+            "r_1",
+            "2.1.0",
+            "java.lang.NullPointerException\n"
+            "\tat com.shopapp.legacy.checkout.PaymentProcessor.charge(PaymentProcessor.kt:54)\n"
+            "\tat com.shopapp.legacy.checkout.CheckoutViewModel.submit(CheckoutViewModel.kt:91)",
+        )
+        r2 = _make_report_text(
+            "r_2",
+            "2.2.0",
+            "java.lang.NullPointerException\n"
+            "\tat com.shopapp.billing.PaymentProcessor.charge(PaymentProcessor.kt:61)\n"
+            "\tat com.shopapp.billing.CheckoutViewModel.submit(CheckoutViewModel.kt:104)",
+        )
+        reports = parse_text(r1 + "\n" + r2).valid_reports
+        grouper = CrashGrouper()
+        id1, _, _ = grouper.assign_issue(reports[0])
+        id2, _, _ = grouper.assign_issue(reports[1])
+        self.assertEqual(id1, id2)
+
+    def test_filters_common_sdks_and_normalizes_generic_paths_and_hex_ids(self) -> None:
+        r1 = _make_report_text(
+            "r_1",
+            "1.0.0",
+            "java.io.IOException: Failed to read /storage/emulated/0/app/cache/item_9f8a7b6c5d.bin for order 9f8a7b6c5d\n"
+            "\tat com.google.firebase.storage.StorageTask.run(StorageTask.java:120)\n"
+            "\tat com.otherapp.media.CacheReader.load(CacheReader.kt:33)",
+        )
+        r2 = _make_report_text(
+            "r_2",
+            "1.0.0",
+            "java.io.IOException: Failed to read /storage/emulated/0/app/cache/item_1a2b3c4d5e.bin for order 1a2b3c4d5e\n"
+            "\tat com.google.firebase.storage.StorageTask.run(StorageTask.java:120)\n"
+            "\tat com.otherapp.media.CacheReader.load(CacheReader.kt:33)",
+        )
+        reports = parse_text(r1 + "\n" + r2).valid_reports
+        n1 = normalize_report(reports[0])
+        self.assertEqual(n1.app_frames[0].short_signature, "CacheReader.load")
+        self.assertIn("<FILE_PATH>", n1.normalized_message)
+        self.assertIn("<HEX>", n1.normalized_message)
+
+        grouper = CrashGrouper()
+        id1, _, _ = grouper.assign_issue(reports[0])
+        id2, _, _ = grouper.assign_issue(reports[1])
+        self.assertEqual(id1, id2)
+
     def test_merges_npe_to_kotlin_require_not_null_migration(self) -> None:
         r1 = _make_report_text(
             "r_1",
@@ -237,7 +285,6 @@ class TestCrashGrouper(unittest.TestCase):
             true_labels, pred_labels
         )
 
-        # Print benchmark metrics when run with -v so we can inspect and record them in DESIGN.md.
         print(
             f"\n[labelled-sample.txt] true_issues={len(set(true_labels))}, "
             f"pred_issues={len(set(pred_labels))}, "
@@ -252,4 +299,3 @@ class TestCrashGrouper(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-    

@@ -18,6 +18,10 @@ FRAMEWORK_PREFIXES: tuple[str, ...] = (
     "androidx.",
     "com.android.",
     "com.google.android.",
+    "com.google.firebase.",
+    "com.google.gms.",
+    "com.google.gson.",
+    "com.google.protobuf.",
     "dalvik.",
     "libcore.",
     "sun.",
@@ -26,17 +30,32 @@ FRAMEWORK_PREFIXES: tuple[str, ...] = (
     "org.json.",
     "org.xml.",
     "org.w3c.",
+    "org.chromium.",
+    "org.conscrypt.",
+    "org.jetbrains.",
+    "org.koin.",
+    "org.slf4j.",
+    "ch.qos.logback.",
     "okhttp3.",
     "okio.",
     "retrofit2.",
     "com.squareup.",
-    "io.reactivex.",
     "com.fasterxml.",
-    "com.google.gson.",
-    "org.jetbrains.",
     "com.bumptech.glide.",
+    "com.airbnb.lottie.",
+    "com.apollographql.",
+    "com.stripe.",
+    "com.facebook.",
+    "com.reactnative.",
+    "dagger.",
+    "hilt_aggregated_deps.",
+    "io.reactivex.",
     "io.coil.",
     "io.flutter.",
+    "io.ktor.",
+    "io.grpc.",
+    "io.netty.",
+    "io.sentry.",
     "dart:",
     "UIKit.",
     "Foundation.",
@@ -64,12 +83,17 @@ UUID_RE = re.compile(
 )
 URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 PATH_WITH_EXT_RE = re.compile(
-    r"(?:/[\w.\-]+)+/[\w.\-]+\.(?:jpg|jpeg|png|webp|gif|m4a|mp3|mp4|pdf|json|db|tmp|txt|zip)\b",
-    re.IGNORECASE,
+    r"(?<!\S)(?:/[\w.\-]+)+/[\w.\-]+\.[A-Za-z0-9]{1,6}\b"
+)
+ANDROID_ABS_PATH_RE = re.compile(
+    r"(?<!\S)/(?:data|storage|sdcard|var|tmp|home|Users|mnt|proc|sys|cache|files)/[^\s:,\"'<>]+"
 )
 HEX_OBJ_RE = re.compile(r"@[0-9a-fA-F]{4,}\b")
 VIEW_HASH_RE = re.compile(r"\{[0-9a-fA-F]{6,}\b")
 HEX_ID_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
+MIXED_HEX_RE = re.compile(
+    r"\b(?=[0-9a-fA-F]*[a-fA-F])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}\b"
+)
 LOCALE_RE = re.compile(r"\b[a-z]{2}_[A-Z]{2}\b")
 SLUG_TOKEN_RE = re.compile(r"\b[a-z]+-[a-z]+(?:-[a-z]+)*\b")
 UPPER_ENUM_AFTER_COLON_RE = re.compile(r"(:\s*)[A-Z][A-Z0-9_]{2,}\b")
@@ -81,7 +105,6 @@ SQLITE_CODE_RE = re.compile(r"\bcode\s+(\d+)\b")
 GENERIC_NUM_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
 MULTISPACE_RE = re.compile(r"\s+")
 ADAPTER_IN_MSG_RE = re.compile(r"adapter:([A-Za-z0-9_$.]+)@")
-COMPONENT_IN_MSG_RE = re.compile(r"ComponentInfo\{[^/]+/([A-Za-z0-9_$.]+)\}")
 
 
 @dataclass(frozen=True)
@@ -163,7 +186,7 @@ def normalize_frame(frame: StackFrame) -> NormalizedFrame:
     is_base_or_util = (
         simple_class.startswith("Base")
         or bool(pkg_parts & {"util", "utils", "common", "core", "json"})
-        or simple_class.endswith("Adapter") and "json" in pkg_parts
+        or (simple_class.endswith("Adapter") and "json" in pkg_parts)
     )
 
     return NormalizedFrame(
@@ -186,14 +209,12 @@ def collapse_recursion(frames: list[NormalizedFrame]) -> list[NormalizedFrame]:
     i = 0
     n = len(frames)
     while i < n:
-        # Check for repeating cycle of length 1..4 starting at i.
         collapsed = False
         for cycle_len in range(1, 5):
             if i + 2 * cycle_len <= n:
                 chunk = frames[i : i + cycle_len]
                 next_chunk = frames[i + cycle_len : i + 2 * cycle_len]
                 if chunk == next_chunk:
-                    # Keep one copy of the cycle and skip all immediate repetitions.
                     result.extend(chunk)
                     i += cycle_len
                     while i + cycle_len <= n and frames[i : i + cycle_len] == chunk:
@@ -222,15 +243,16 @@ def normalize_message(message: str) -> str:
     # Strip query strings from URLs while keeping the endpoint path intact.
     def _clean_url(match: re.Match[str]) -> str:
         url = match.group(0).rstrip(".")
-        base = url.split("?", 1)[0]
-        return base
+        return url.split("?", 1)[0]
 
     text = URL_RE.sub(_clean_url, text)
     text = UUID_RE.sub("<UUID>", text)
     text = PATH_WITH_EXT_RE.sub("<FILE_PATH>", text)
+    text = ANDROID_ABS_PATH_RE.sub("<FILE_PATH>", text)
     text = HEX_OBJ_RE.sub("@<HEX>", text)
     text = VIEW_HASH_RE.sub("{<HEX>", text)
     text = HEX_ID_RE.sub("<HEX>", text)
+    text = MIXED_HEX_RE.sub("<HEX>", text)
     text = LOCALE_RE.sub("<LOCALE>", text)
 
     # Normalize double-quoted values unless they look like qualified package/class names.
@@ -287,9 +309,6 @@ def _select_root_exception(exceptions: tuple[ExceptionBlock, ...]) -> ExceptionB
     if len(exceptions) == 1:
         return exceptions[0]
 
-    # Walk from innermost to outermost; pick the innermost block.
-    # For SocketTimeoutException -> SocketException("Socket closed"), prefer SocketTimeoutException
-    # if it directly wraps a low-level Socket closed.
     innermost = exceptions[-1]
     if (
         len(exceptions) >= 2
@@ -327,7 +346,6 @@ def normalize_report(report: Report) -> NormalizedReport:
     # Collect in-app frames across the entire causal chain (innermost to outermost)
     # so wrapped exceptions retain their app-level entry points.
     all_app_frames: list[NormalizedFrame] = []
-    seen_app_sigs: set[str] = set()
     for exc_block in reversed(report.exceptions):
         for raw_frame in exc_block.frames:
             nf = normalize_frame(raw_frame)
@@ -335,12 +353,10 @@ def normalize_report(report: Report) -> NormalizedReport:
                 all_app_frames.append(nf)
 
     collapsed_app = collapse_recursion(all_app_frames)
-    # Remove duplicate adjacent frames while preserving call order.
     dedup_app: list[NormalizedFrame] = []
     for nf in collapsed_app:
         if not dedup_app or dedup_app[-1].signature != nf.signature:
             dedup_app.append(nf)
-            seen_app_sigs.add(nf.signature)
 
     meaningful_app = [
         nf for nf in dedup_app if not nf.is_generated and not nf.is_base_or_util
@@ -358,7 +374,6 @@ def normalize_report(report: Report) -> NormalizedReport:
             break
     fw_frames = collapse_recursion(fw_frames)[:4]
 
-    # Build fast-path exact key.
     if dedup_app:
         frame_key = "|".join(nf.signature for nf in dedup_app[:4])
     else:

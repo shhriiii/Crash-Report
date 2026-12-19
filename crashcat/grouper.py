@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from crashcat.models import Report
-from crashcat.normalizer import NormalizedFrame, NormalizedReport, normalize_report
+from crashcat.normalizer import NormalizedReport, normalize_report
 
 # Fault families where the bug typically lives inside the failing component itself,
 # even when reached from multiple caller entry points (e.g., OOM, DB lock, CME).
@@ -20,6 +20,14 @@ INTERNAL_FAULT_FAMILIES: frozenset[str] = frozenset(
         "NETWORK_SOCKET_FAMILY",
     }
 )
+
+
+def _short_sig(full_sig: str) -> str:
+    """Convert 'com.pkg.Class.method' into package-agnostic 'Class.method'."""
+    parts = full_sig.split(".")
+    if len(parts) >= 2:
+        return f"{parts[-2]}.{parts[-1]}"
+    return full_sig
 
 
 @dataclass
@@ -47,6 +55,7 @@ class CrashGrouper:
         self.profiles: dict[str, IssueProfile] = {}
         self._exact_index: dict[str, str] = {}
         self._frame_index: dict[str, set[str]] = defaultdict(set)
+        self._short_frame_index: dict[str, set[str]] = defaultdict(set)
         self._message_index: dict[str, set[str]] = defaultdict(set)
         self._family_index: dict[str, set[str]] = defaultdict(set)
         self._next_issue_num: int = 1
@@ -70,9 +79,11 @@ class CrashGrouper:
             self._exact_index[ek] = profile.issue_id
         for frame_sig in profile.top_app_frames | profile.top_meaningful_frames:
             self._frame_index[frame_sig].add(profile.issue_id)
+            self._short_frame_index[_short_sig(frame_sig)].add(profile.issue_id)
         for seq in profile.app_frame_sequences:
             for frame_sig in seq[:6]:
                 self._frame_index[frame_sig].add(profile.issue_id)
+                self._short_frame_index[_short_sig(frame_sig)].add(profile.issue_id)
         for msg in profile.normalized_messages:
             if msg:
                 self._message_index[msg].add(profile.issue_id)
@@ -116,6 +127,8 @@ class CrashGrouper:
         candidates: set[str] = set()
         for nf in norm.app_frames[:6]:
             candidates |= self._frame_index.get(nf.signature, set())
+            if not nf.is_base_or_util:
+                candidates |= self._short_frame_index.get(nf.short_signature, set())
         if norm.is_message_specific and norm.normalized_message:
             candidates |= self._message_index.get(norm.normalized_message, set())
         if not norm.app_frames:
@@ -162,35 +175,37 @@ class CrashGrouper:
             return 0.0
 
         # Guardrail 2: Specific messages that clearly contradict each other
-        # (e.g., HTTP 500 on /entries vs HTTP 401 on /me, or index 0 vs index 19)
+        # (e.g., HTTP 500 on /entries vs HTTP 401 on /me, or index 0 vs index 19).
         if (
             norm.is_message_specific
             and profile.normalized_messages
             and norm.normalized_message not in profile.normalized_messages
         ):
-            # Allow message mismatch only for OOM / generic resource faults, not distinct messages.
             if norm.exception_family not in INTERNAL_FAULT_FAMILIES:
                 return 0.0
 
         # Guardrail 3: Base/Util shared frame divergence check.
         # If the top app frame is a Base* or .util. helper (like BaseFragment.getBinding
-        # or Dates.parseInstant), require that the first meaningful (non-base/non-util)
-        # frame matches—otherwise distinct features (ProfileFragment vs SearchFragment)
-        # would be falsely merged.
+        # or Dates.parseInstant), require that the first meaningful frame matches (by full
+        # or package-agnostic Class.method name so cross-package moves still match).
         if norm.app_frames[0].is_base_or_util:
             if norm_meaningful_sigs:
                 top_meaningful = norm_meaningful_sigs[0]
-                if top_meaningful not in profile.top_meaningful_frames:
+                top_meaningful_short = _short_sig(top_meaningful)
+                profile_short_meaningful = {
+                    _short_sig(s) for s in profile.top_meaningful_frames
+                }
+                if (
+                    top_meaningful not in profile.top_meaningful_frames
+                    and top_meaningful_short not in profile_short_meaningful
+                ):
                     return 0.0
 
         # Signal 1: Exact top meaningful frame match.
         if norm_meaningful_sigs and norm_meaningful_sigs[0] in profile.top_meaningful_frames:
-            # For internal faults (SQLite lock, CME, OOM, StackOverflow, network),
-            # same failing component method is a decisive match even from different callers.
             if norm.exception_family in INTERNAL_FAULT_FAMILIES:
                 return 0.92
 
-            # For general exceptions, check if callers also align or message matches.
             if (
                 norm.is_message_specific
                 and norm.normalized_message in profile.normalized_messages
@@ -204,9 +219,7 @@ class CrashGrouper:
             if best_seq_sim >= 0.50:
                 return 0.85
 
-        # Signal 2: Call-stack suffix / helper-extraction match
-        # (e.g. FeedAdapter.bindAuthor extracted above FeedAdapter.bindEntry,
-        # or ImageLoader.readAll / ImageLoader.scale -> ImageLoader.decode -> ImageCache.load).
+        # Signal 2: Call-stack suffix / helper-extraction match.
         best_suffix_score = 0.0
         for seq in profile.app_frame_sequences:
             sim = _sequence_similarity(norm_app_sigs, seq)
@@ -219,8 +232,7 @@ class CrashGrouper:
             return best_suffix_score
 
         # Signal 3: Cross-release rename match
-        # (e.g. DraftStore.autosave -> DraftRepository.persistDraft):
-        # Same specific normalized message + same package + shared caller frame.
+        # (e.g., DraftStore.autosave -> DraftRepository.persistDraft).
         if (
             norm.is_message_specific
             and norm.normalized_message in profile.normalized_messages
@@ -235,6 +247,41 @@ class CrashGrouper:
                 return 0.86
             if shared_caller:
                 return 0.78
+
+        # Signal 4: Cross-release package move match
+        # (e.g., com.acme.oldpkg.Checkout.pay -> com.acme.newpkg.Checkout.pay).
+        norm_short_seq = tuple(_short_sig(s) for s in norm_app_sigs)
+        norm_root_pkgs = {
+            ".".join(nf.package_name.split(".")[:2])
+            for nf in norm.app_frames
+            if nf.package_name and "." in nf.package_name
+        }
+        profile_root_pkgs = {
+            ".".join(p.split(".")[:2]) for p in profile.app_packages if "." in p
+        }
+        same_app_root = bool(norm_root_pkgs & profile_root_pkgs)
+
+        for seq in profile.app_frame_sequences:
+            cand_short_seq = tuple(_short_sig(s) for s in seq)
+            if len(norm_short_seq) >= 2 and len(cand_short_seq) >= 2:
+                if norm_short_seq == cand_short_seq or _is_helper_extraction(
+                    norm_short_seq, cand_short_seq
+                ):
+                    return 0.84
+            elif (
+                len(norm_short_seq) == 1
+                and len(cand_short_seq) == 1
+                and norm_short_seq[0] == cand_short_seq[0]
+                and not norm.app_frames[0].is_base_or_util
+                and (
+                    same_app_root
+                    or (
+                        norm.is_message_specific
+                        and norm.normalized_message in profile.normalized_messages
+                    )
+                )
+            ):
+                return 0.82
 
         return best_suffix_score
 
@@ -254,9 +301,7 @@ class CrashGrouper:
 
         if msg_match and best_fw_sim >= 0.5:
             return 0.92
-        if best_fw_sim >= 0.75 and (
-            not norm.is_message_specific or msg_match
-        ):
+        if best_fw_sim >= 0.75 and (not norm.is_message_specific or msg_match):
             return 0.80
         return 0.0
 
@@ -274,17 +319,23 @@ class CrashGrouper:
             top_app = norm.app_frames[0].signature
             profile.top_app_frames.add(top_app)
             self._frame_index[top_app].add(profile.issue_id)
+            self._short_frame_index[_short_sig(top_app)].add(profile.issue_id)
 
             if norm.meaningful_app_frames:
                 top_m = norm.meaningful_app_frames[0].signature
                 profile.top_meaningful_frames.add(top_m)
                 self._frame_index[top_m].add(profile.issue_id)
+                self._short_frame_index[_short_sig(top_m)].add(profile.issue_id)
 
             seq = tuple(nf.signature for nf in norm.app_frames[:6])
-            if seq not in profile.app_frame_sequences and len(profile.app_frame_sequences) < 12:
+            if (
+                seq not in profile.app_frame_sequences
+                and len(profile.app_frame_sequences) < 12
+            ):
                 profile.app_frame_sequences.append(seq)
             for frame_sig in seq:
                 self._frame_index[frame_sig].add(profile.issue_id)
+                self._short_frame_index[_short_sig(frame_sig)].add(profile.issue_id)
 
             for nf in norm.app_frames[:6]:
                 if nf.class_name:
@@ -293,7 +344,11 @@ class CrashGrouper:
                     profile.app_packages.add(nf.package_name)
         else:
             fw_seq = tuple(nf.signature for nf in norm.framework_frames)
-            if fw_seq and fw_seq not in profile.framework_sequences and len(profile.framework_sequences) < 8:
+            if (
+                fw_seq
+                and fw_seq not in profile.framework_sequences
+                and len(profile.framework_sequences) < 8
+            ):
                 profile.framework_sequences.append(fw_seq)
 
 
@@ -308,7 +363,6 @@ def _sequence_similarity(seq_a: tuple[str, ...], seq_b: tuple[str, ...]) -> floa
     set_b = set(seq_b)
     jaccard = len(set_a & set_b) / len(set_a | set_b)
 
-    # Measure common suffix (shared caller chain from the bottom up).
     common_suffix = 0
     for a, b in zip(reversed(seq_a), reversed(seq_b)):
         if a == b:
@@ -328,7 +382,6 @@ def _is_helper_extraction(seq_a: tuple[str, ...], seq_b: tuple[str, ...]) -> boo
     diff = len(longer) - len(shorter)
     if diff in (1, 2) and longer[diff:] == shorter:
         return True
-    # Also handle branching at the top frame while sharing >= 2 identical caller frames.
     if len(shorter) >= 3 and longer[1:] == shorter[1:]:
         return True
     return False

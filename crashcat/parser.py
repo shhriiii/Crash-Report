@@ -15,6 +15,9 @@ HEADER_RE = re.compile(r"^===\s*report(?:\s+(.*?))?\s*===\s*$")
 # Metadata key: value line
 META_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$")
 
+# Lowercase snake_case keys allowed as optional extra metadata (e.g., locale, os_version)
+EXTRA_META_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
 # JVM / Kotlin / Android stack frame:
 #   at com.pkg.Class$Inner.method(File.kt:102)
 #   at java.io.FileInputStream.<init>(FileInputStream.java:146)
@@ -57,18 +60,19 @@ EXCEPTION_HEADER_RE = re.compile(
 )
 
 REQUIRED_META_KEYS = ("time", "release", "device", "crashed")
+KNOWN_META_KEYS = frozenset({"time", "release", "user", "device", "crashed", "issue_id"})
 
 
 def parse_file(file_path: str | Path) -> ParseResult:
     """Read and parse a report file from disk without crashing on messy input."""
     path = Path(file_path)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
     return parse_text(text)
 
 
 def parse_text(text: str) -> ParseResult:
     """Parse raw text containing zero or more report blocks."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     lines = normalized.split("\n")
 
     blocks: list[tuple[Optional[str], list[str]]] = []
@@ -137,14 +141,19 @@ def _parse_report_block(
             break
         meta_match = META_RE.match(line)
         if meta_match:
-            key = meta_match.group(1).strip().lower()
+            raw_key = meta_match.group(1).strip()
+            key = raw_key.lower()
             value = meta_match.group(2).strip()
-            if key in ("time", "release", "user", "device", "crashed", "issue_id"):
+            if key in KNOWN_META_KEYS:
                 meta[key] = value
                 idx += 1
                 continue
-        # Hit something that does not look like a known metadata field;
-        # treat the rest as stack trace body.
+            # Ignore extra lowercase metadata headers (e.g., locale: en_IN, os_version: 14)
+            # while avoiding swallowing exception lines like RuntimeError: ...
+            if EXTRA_META_KEY_RE.match(raw_key) and raw_key not in ("error", "exception"):
+                idx += 1
+                continue
+        # Hit something that does not look like metadata; treat the rest as stack trace body.
         break
 
     # Validate required metadata fields.
