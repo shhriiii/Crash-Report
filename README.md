@@ -111,7 +111,7 @@ I used **Gemini Pro** (via the Gemini web application) as a collaborative pair p
 
 * Analysed the sample crash datasets to identify real world grouping challenges (line number shifts, `BaseFragment` caller splits, helper extraction, class/method renames, and noisy single user widget loops).
 * Iterated on the modular Python architecture, standard library implementation, unit/integration test cases, and documentation drafts.
-* All code was assembled, executed, inspected, and verified locally in VS Code against the 16-test suite and the 4 week dataset.
+* All code was assembled, executed, inspected, and verified locally in VS Code against the 19 test suite and the 4 week dataset.
 
 ---
 
