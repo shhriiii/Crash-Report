@@ -5,7 +5,7 @@ A zero-dependency Python 3 application (CLI + local Web Dashboard) that ingests 
 ## Requirements & Installation
 
 * **Runtime:** Python 3.10+ (developed and tested on **macOS Apple Silicon (arm64)** with **Python 3.12.6**).
-* **External dependencies:** None. The entire application—parser, grouper, ranker, SQLite persistence, CLI, local web dashboard, and test suite—uses only the Python standard library.
+* **External dependencies:** None. The entire application parser, grouper, ranker, SQLite persistence, CLI, local web dashboard, and test suite uses only the Python standard library.
 
 ```bash
 git clone https://github.com/shhriiii/Crash-Report.git
