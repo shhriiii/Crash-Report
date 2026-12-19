@@ -8,7 +8,7 @@ A zero-dependency Python 3 application (CLI + local Web Dashboard) that ingests 
 * **External dependencies:** None. The entire application—parser, grouper, ranker, SQLite persistence, CLI, local web dashboard, and test suite—uses only the Python standard library.
 
 ```bash
-git clone <YOUR_PUBLIC_REPO_URL>
+git clone https://github.com/shhriiii/Crash-Report.git
 cd crash-report-categoriser
 python3 --version
 ```
@@ -53,7 +53,7 @@ python3 -m crashcat reset
 python3 -m crashcat serve
 ```
 
-Open `[http://127.0.0.1:8000](http://127.0.0.1:8000)` in your browser (use `--port 8080` if port 8000 is busy). Both the CLI and Web UI share the same SQLite database (`.crashcat_state.db`). From the dashboard you can:
+Open `http://127.0.0.1:8000` in your browser (use `--port 8080` if port 8000 is busy). Both the CLI and Web UI share the same SQLite database (`.crashcat_state.db`). From the dashboard you can:
 
 * Click **Ingest Weekly File** to upload weekly `.txt` files one after another.
 * View the latest file processing summary (added, duplicates, invalid) and ingestion history.
@@ -109,9 +109,9 @@ tests/
 
 I used **Gemini Pro** (via the Gemini web application) as a collaborative pair programmer during development:
 
-* Analysed the sample crash datasets to identify real-world grouping challenges (line-number shifts, `BaseFragment` caller splits, helper extraction, class/method renames, and noisy single-user widget loops).
-* Iterated on the modular Python architecture, standard-library implementation, unit/integration test cases, and documentation drafts.
-* All code was assembled, executed, inspected, and verified locally in VS Code against the 16-test suite and the 4-week dataset.
+* Analysed the sample crash datasets to identify real world grouping challenges (line number shifts, `BaseFragment` caller splits, helper extraction, class/method renames, and noisy single user widget loops).
+* Iterated on the modular Python architecture, standard library implementation, unit/integration test cases, and documentation drafts.
+* All code was assembled, executed, inspected, and verified locally in VS Code against the 16-test suite and the 4 week dataset.
 
 ---
 
